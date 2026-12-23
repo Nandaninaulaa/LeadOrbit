@@ -2084,6 +2084,7 @@ ${rows || `
 
         async function persistCampaign() {
             if (campaignLoadBlocked) throw new Error('Existing campaign could not be loaded. Reload before saving.');
+            const submittedSteps = steps.slice();
             const name = document.getElementById('campaign-name').value;
             // const settings = { steps: steps.map((s, i) => ({ ...s, id: s.id ?? null, step_order: i + 1 })) };
             const settings = {
@@ -2133,7 +2134,11 @@ ${rows || `
             const data = await res.json();
 campaignId = data.id;
             rememberSavedSequence(data);
-            steps = steps.map((step, index) => ({ ...step, id: savedSequenceSteps.find(saved => saved.step_order === index + 1)?.id ?? null }));
+            submittedSteps.forEach((step, index) => {
+                if (steps.includes(step)) {
+                    step.id = savedSequenceSteps.find(saved => saved.step_order === index + 1)?.id ?? null;
+                }
+            });
 
 updateCampaignIdDisplay();
             announceSave('Campaign saved.');
@@ -3163,7 +3168,7 @@ updateCampaignIdDisplay();
                     if (!res.ok) throw new Error(`Campaign load failed (${res.status}).`);
                     {
                         const data = await res.json();
-                        if (String(data.id) !== String(editId)) throw new Error('Unexpected campaign response.');
+                        if (String(data.id).replace(/-/g, '').toLowerCase() !== String(editId).replace(/-/g, '').toLowerCase()) throw new Error('Unexpected campaign response.');
                        campaignId = data.id;
             rememberSavedSequence(data);
 

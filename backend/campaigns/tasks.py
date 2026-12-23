@@ -760,7 +760,7 @@ def _mark_matching_account_leads_bounced(account, failed_recipients, now=None):
     matching_leads = CampaignLead.objects.filter(
         email_query,
         campaign__connected_account=account,
-        status__in=['ACTIVE', 'ENROLLED', 'FINISHED'],
+        status__in=['ACTIVE', 'ENROLLED', 'FINISHED', 'SKIPPED'],
     ).select_related('campaign', 'lead')
 
     for clead in matching_leads:
@@ -1097,7 +1097,16 @@ def send_email_step(self, campaign_lead_id, step_id, is_manual=False, priority=N
 
         Campaign.objects.filter(id=clead.campaign_id).update(last_sent_at=timezone.now())
 
-        _advance_to_next_step(clead, step)
+        # Serialize advancement with sequence edits, without holding locks during SMTP.
+        with transaction.atomic():
+            campaign = Campaign.objects.select_for_update().get(pk=clead.campaign_id)
+            current = CampaignLead.objects.select_for_update().get(pk=clead.pk)
+            if current.current_step_id != step.pk or current.status not in ('ACTIVE', 'ENROLLED'):
+                return
+            current.campaign = campaign
+            committed_step = SequenceStep.objects.filter(pk=step.pk, campaign=campaign).first()
+            if committed_step is not None:
+                _advance_to_next_step(current, committed_step)
 
     except Exception as e:
         logger.error(f"Failed to send email step: {e}")
@@ -1228,7 +1237,7 @@ def poll_gmail_for_replies():
 
     active_leads = CampaignLead.objects.filter(
         Q(last_sent_message_id__isnull=False) | ~Q(sent_message_ids=[]),
-        status__in=['ACTIVE', 'ENROLLED', 'FINISHED'],
+        status__in=['ACTIVE', 'ENROLLED', 'FINISHED', 'SKIPPED'],
         campaign__connected_account__provider='GOOGLE',
     ).select_related('campaign__connected_account', 'lead')
 
@@ -1282,7 +1291,7 @@ def check_imap_bounces():
     accounts = (
         ConnectedEmailAccount._default_manager.filter(
             campaigns__enrolled_leads__last_sent_message_id__isnull=False,
-            campaigns__enrolled_leads__status__in=['ACTIVE', 'ENROLLED', 'FINISHED'],
+            campaigns__enrolled_leads__status__in=['ACTIVE', 'ENROLLED', 'FINISHED', 'SKIPPED'],
         )
         .distinct()
     )

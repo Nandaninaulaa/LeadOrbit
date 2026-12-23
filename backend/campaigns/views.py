@@ -117,7 +117,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
                 settings=deepcopy(source.settings),
                 connected_account=source.connected_account,
             )
-            SequenceStep.objects.bulk_create([
+            cloned_steps = SequenceStep.objects.bulk_create([
                 SequenceStep(
                     organization=source.organization,
                     campaign=duplicate,
@@ -129,6 +129,15 @@ class CampaignViewSet(viewsets.ModelViewSet):
                 )
                 for step in source.steps.all().order_by('step_order', 'id')
             ])
+            raw_steps = duplicate.settings.get('steps') if isinstance(duplicate.settings, dict) else None
+            if isinstance(raw_steps, list):
+                by_order = {step.step_order: str(step.pk) for step in cloned_steps}
+                duplicate.settings['steps'] = [
+                    {**raw, 'id': by_order[index + 1], 'step_order': index + 1}
+                    for index, raw in enumerate(raw_steps)
+                    if isinstance(raw, dict) and index + 1 in by_order
+                ]
+                duplicate.save(update_fields=['settings'])
 
         return Response(self.get_serializer(duplicate).data, status=status.HTTP_201_CREATED)
 

@@ -4486,6 +4486,26 @@ class SequenceIdentityTests(APITestCase):
         self.assertIsNone(self.enrollment.current_step_id)
         self.assertEqual(self.enrollment.status, 'SKIPPED')
         self.assertIsNone(self.enrollment.next_execution_time)
+        self.campaign.refresh_from_db()
+        self.assertEqual(self.campaign.status, 'COMPLETED')
+        self.assertEqual(self.campaign.sent_count, 0)
+
+    def test_duplicate_settings_use_cloned_ids(self):
+        response = self.client.patch(self.url, {'steps': list(map(self.payload, self.steps))}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        duplicate = self.client.post(self.url + 'duplicate/', {}, format='json')
+        self.assertEqual(duplicate.status_code, 201, duplicate.data)
+        data = duplicate.data
+        self.assertEqual(
+            [str(step['id']) for step in data['steps']],
+            [step['id'] for step in data['settings']['steps']],
+        )
+        response = self.client.patch(
+            f"/api/v1/campaigns/{data['id']}/",
+            {'settings': data['settings']}, format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['steps'], data['steps'])
 
     def test_legacy_payload_preserves_order_identity(self):
         response = self.client.patch(self.url, {'steps': [{'type': 'EMAIL'}, {'type': 'EMAIL'}]}, format='json')

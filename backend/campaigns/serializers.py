@@ -2,6 +2,9 @@ from rest_framework import serializers
 from django.db.models import Q
 from django.db import transaction
 from uuid import UUID
+from datetime import timedelta
+from django.utils import timezone
+from .signals import _update_campaign_counters
 
 from .models import Campaign, CampaignLead, ConnectedEmailAccount, SequenceStep, EmailTemplate
 
@@ -137,6 +140,12 @@ class CampaignSerializer(serializers.ModelSerializer):
         if steps_payload is not None:
             self._sync_sequence_steps(instance, steps_payload)
 
+        from .views import STALE_AFTER_DAYS
+        instance.is_stale = (
+            instance.status == 'ACTIVE'
+            and (instance.last_sent_at or instance.created_at)
+            < timezone.now() - timedelta(days=STALE_AFTER_DAYS)
+        )
         return instance
 
     def _extract_steps_payload(self):
@@ -184,6 +193,7 @@ class CampaignSerializer(serializers.ModelSerializer):
             matches[index] = by_id[step_id]
 
         retained = set(reserved)
+        canonical_steps = []
         for index, raw in enumerate(raw_steps):
             step = matches.get(index)
             # Explicit null identifies a new step; omitted ID supports legacy clients.
@@ -202,16 +212,25 @@ class CampaignSerializer(serializers.ModelSerializer):
                     setattr(step, field, value)
                 step.save(update_fields=list(normalized))
             retained.add(step.pk)
+            canonical_steps.append({**raw, 'id': str(step.pk), 'step_order': index + 1})
 
         removed = set(by_id) - retained
         if removed:
             # A null current_step on a runnable lead restarts the sequence.
             # Stop only leads whose current step was explicitly removed.
-            CampaignLead.objects.filter(
+            affected = CampaignLead.objects.filter(
                 campaign=campaign, current_step_id__in=removed,
                 status__in=['ENROLLED', 'ACTIVE', 'PAUSED'],
             ).update(status='SKIPPED', next_execution_time=None, ooo_resume_at=None)
             SequenceStep.objects.filter(campaign=campaign, pk__in=removed).delete()
+            if affected:
+                _update_campaign_counters(campaign)
+                if campaign.status == 'ACTIVE':
+                    from .tasks import _maybe_mark_campaign_completed
+                    _maybe_mark_campaign_completed(campaign)
+
+        campaign.settings = self._with_steps_in_settings(campaign.settings, canonical_steps)
+        campaign.save(update_fields=['settings'])
 
         # Settings hold builder-only metadata; relational rows own identities.
         if getattr(campaign, '_prefetched_objects_cache', None):
